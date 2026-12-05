@@ -13,17 +13,20 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.45 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:520px;margin:0 auto;padding:28px 18px 64px}
+#bg{position:fixed;inset:-40px;z-index:-1;background-size:cover;background-position:center;filter:blur(36px) saturate(1.3);opacity:0;transition:opacity .35s;pointer-events:none}
+main{position:relative;max-width:520px;margin:0 auto;padding:28px 18px 64px}
 h1{font-size:clamp(2.2rem,9vw,3.2rem);line-height:.95;letter-spacing:-.03em;font-weight:800;margin:0 0 8px}
 h2{font-size:1.2rem;margin:26px 0 8px}h3{font-size:1.05rem;margin:18px 0 8px}
 .mute{color:var(--mute);margin:4px 0}
 section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--mute)}
 .row:last-child{border-bottom:0}
+.rr{display:flex;align-items:center;gap:10px}
 label{display:block;font-weight:600;margin-bottom:6px}
 input,textarea{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
 button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
 button.pri{background:var(--pink);border-color:var(--pink);color:#15142b;width:100%;margin-top:12px;padding:13px}
+button.play{background:var(--gold);border-color:var(--gold);color:#15142b;width:100%;margin:6px 0 10px;padding:13px}
 button.sel{background:var(--gold);border-color:var(--gold);color:#15142b}
 button.ghost{padding:3px 12px}
 button:disabled{opacity:.45;cursor:not-allowed}
@@ -31,7 +34,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
 .code{font-size:clamp(2.6rem,14vw,4rem);font-weight:800;letter-spacing:.14em;margin:0 0 8px;line-height:1}
 .big{font-size:1.8rem;font-weight:800;line-height:1.1;margin:6px 0}
+.ready{background:var(--gold);color:#15142b;border-radius:12px;padding:10px 12px;font-weight:700;margin:12px 0 0}
 iframe{width:100%;height:152px;border:0;border-radius:12px;display:block;margin-bottom:6px}
+#player iframe{pointer-events:none}
 a{color:var(--ink)}
 .off{color:var(--mute)}
 .disc{width:230px;height:230px;border-radius:50%;margin:10px auto 14px;display:grid;place-items:center;
@@ -41,10 +46,11 @@ a{color:var(--ink)}
 .disc span{max-width:130px;text-align:center;font-weight:800;line-height:1.05;overflow-wrap:anywhere;color:#15142b}
 .reveal{text-align:center}
 @keyframes drop{from{transform:rotate(-220deg) scale(.5);opacity:0}}
-@media (prefers-reduced-motion:reduce){.disc{animation:none}}
+@media (prefers-reduced-motion:reduce){.disc{animation:none}#bg{transition:none}}
 </style>
 </head>
 <body>
+<div id="bg" aria-hidden="true"></div>
 <main>
 <h1>Who added this song?</h1>
 <p id="msg" class="mute" role="status"></p>
@@ -66,7 +72,7 @@ a{color:var(--ink)}
   <h2>Players</h2>
   <div id="roster"></div>
   <h2>Your songs</h2>
-  <p class="mute">Paste Spotify track links, one per line.</p>
+  <p class="mute">Paste Spotify track links, one per line. Can’t play live? Add your songs now and the host can start without you. Your songs will still be guessed.</p>
   <textarea id="links" rows="4" placeholder="https://open.spotify.com/track/…"></textarea>
   <button id="add">Add to the pool</button>
   <div id="mine"></div>
@@ -75,20 +81,30 @@ a{color:var(--ink)}
   <p id="wait" class="mute">Waiting for the host to start.</p>
 </section>
 
-<section id="play" hidden><div id="head"></div><div id="player"></div><div id="vote"></div></section>
+<section id="play" hidden>
+  <div id="head"></div>
+  <div id="player"><div id="embed"></div></div>
+  <a id="openlink" target="_blank" rel="noopener">Player not loading? Open in Spotify</a>
+  <div id="ctl"></div>
+  <div id="vote"></div>
+</section>
 <section id="done" hidden></section>
 <section id="scores" hidden></section>
 </main>
 
+<script>window.onSpotifyIframeApiReady=a=>{window.spAPI=a;if(window.spReady)window.spReady()};</script>
+<script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
 <script>
 (()=>{
 const $=id=>document.getElementById(id);
 const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e.addEventListener(x.slice(2),v);else e.setAttribute(x,v)}for(const c of k.flat())if(c!=null)e.append(c);return e};
 const store={get:k=>{try{return localStorage.getItem(k)||''}catch{return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
 const plural=(n,w)=>n+' '+w+(n===1?'':'s');
+const TITLE='Who Added This Song?';
 let pid=store.get('pid');
 if(!pid){pid=(Math.random().toString(36).slice(2)+'0000000000').slice(0,10);store.set('pid',pid)}
-let ws,S=null,tries=0,mt,lastRev='';
+let ws,S=null,tries=0,mt,lastRev='',lastAll='';
+let ctrl=null,making=false,wantId='',paused=true,applied=-1,tapNeeded=false,tapT,bgUrl='',bgT;
 
 const msg=t=>{$('msg').textContent=t||'';clearTimeout(mt);if(t)mt=setTimeout(()=>{$('msg').textContent=''},5000)};
 const send=o=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))};
@@ -114,53 +130,101 @@ $('copy').onclick=()=>{const u=location.origin+'/?room='+S.room;(navigator.clipb
 $('add').onclick=()=>{if($('links').value.trim()){send({t:'add',text:$('links').value});$('links').value=''}};
 $('start').onclick=()=>send({t:'start'});
 
+function setBg(u){
+  if(u&&!/^https:\/\/[\w.~\/-]+$/.test(u))u='';
+  if(u===bgUrl)return;
+  bgUrl=u;const b=$('bg');b.style.opacity=0;clearTimeout(bgT);
+  bgT=setTimeout(()=>{b.style.backgroundImage=u?'url("'+u+'")':'none';b.style.opacity=u?'.4':'0'},350);
+}
+
 function render(){
   $('home').hidden=!!S;
   for(const k of['lobby','play','done'])$(k).hidden=!S||S.phase!==k;
   $('scores').hidden=!S||S.phase==='lobby';
-  if(!S)return;
+  if(!S){setBg('');return}
+  if(S.phase!=='play'){setBg('');document.title=TITLE}
   ({lobby:rLobby,play:rPlay,done:rDone})[S.phase]();
   rScores();
 }
 const nameOf=id=>(S.players.find(p=>p.id===id)||{name:'?'}).name;
+const awayBtn=p=>S.host?h('button',{class:'ghost',onclick:()=>send({t:'away',id:p.id,away:!p.away})},p.away?'Mark present':'Mark not present'):null;
+const label=p=>p.name+(p.id===S.me?' (you)':'')+(p.away?' (not present)':p.online?'':' (offline)');
 
 function rLobby(){
   $('rcode').textContent=S.room;
-  $('roster').replaceChildren(...S.players.map(p=>h('div',{class:'row'},h('span',{class:p.online?'':'off'},p.name+(p.id===S.me?' (you)':'')+(p.online?'':' (away)')),h('span',{class:'mute'},plural(p.songs,'song')))));
+  $('roster').replaceChildren(...S.players.map(p=>h('div',{class:'row'},h('span',{class:p.away||!p.online?'off':''},label(p)),h('span',{class:'rr'},h('span',{class:'mute'},plural(p.songs,'song')),awayBtn(p)))));
   $('mine').replaceChildren(...S.mine.map(id=>h('div',{class:'row'},h('a',{href:'https://open.spotify.com/track/'+id,target:'_blank',rel:'noopener'},'Track …'+id.slice(-5)),h('button',{class:'ghost',onclick:()=>send({t:'remove',id})},'Remove'))));
   const total=S.players.reduce((a,p)=>a+p.songs,0);
-  $('info').textContent=plural(total,'song')+' in the pool, '+plural(S.players.length,'player')+'.';
+  $('info').textContent=plural(total,'song')+' in the pool, '+plural(S.players.length,'player')+'.'+(S.host?' Mark anyone who won’t be playing live as not present.':'');
   $('hostbox').hidden=!S.host;$('wait').hidden=S.host;
-  $('start').disabled=total<1||S.players.length<2;
+  $('start').disabled=total<1||S.players.length<2||!S.players.some(p=>!p.away);
 }
 
-function showTrack(id){
-  const box=$('player');
-  if(box.dataset.id===id)return;
-  box.dataset.id=id;
-  box.replaceChildren(
-    h('iframe',{src:'https://open.spotify.com/embed/track/'+id,allow:'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture',title:'Spotify player'}),
-    h('a',{href:'https://open.spotify.com/track/'+id,target:'_blank',rel:'noopener'},'Player not loading? Open in Spotify'));
+function makeCtrl(){
+  const A=window.spAPI;
+  if(!A||ctrl||making||!wantId)return;
+  making=true;
+  A.createController($('embed'),{uri:'spotify:track:'+wantId,width:'100%',height:152},c=>{
+    ctrl=c;making=false;
+    c.addListener('playback_update',e=>{
+      const p=!!e.data.isPaused;
+      if(p!==paused){paused=p;if(!p)tapNeeded=false;rCtl()}
+    });
+    sync();
+  });
+}
+window.spReady=makeCtrl;
+const doPlay=()=>{if(ctrl)ctrl.resume()};
+
+function sync(){
+  if(!ctrl||!S||S.phase!=='play'||S.seq===applied)return;
+  applied=S.seq;clearTimeout(tapT);
+  if(S.playing){
+    if(paused)doPlay();
+    tapT=setTimeout(()=>{if(S&&S.playing&&paused){tapNeeded=true;rCtl()}},2500);
+  }else{ctrl.pause();tapNeeded=false;rCtl()}
+}
+
+function showTrack(id,art){
+  setBg(art);
+  $('openlink').href='https://open.spotify.com/track/'+id;
+  if(wantId===id)return;
+  wantId=id;paused=true;tapNeeded=false;
+  if(ctrl)ctrl.loadUri('spotify:track:'+id);else makeCtrl();
+}
+
+function rCtl(){
+  if(!S||S.phase!=='play')return;
+  const k=[];
+  if(S.host)k.push(h('button',{class:'play',onclick:()=>{if(S.playing){if(ctrl)ctrl.pause();send({t:'pause'})}else{doPlay();send({t:'play'})}}},S.playing?'Pause for everyone':'Play for everyone'));
+  else k.push(h('p',{class:'mute'},S.playing?'The host is playing this song.':'Waiting for the host to press play.'));
+  if(tapNeeded)k.push(h('button',{class:'sel',onclick:()=>{tapNeeded=false;doPlay();rCtl()}},'Tap to hear it'));
+  $('ctl').replaceChildren(...k);
 }
 
 function rPlay(){
   const c=S.cur;
   $('head').replaceChildren(h('h2',{},'Song '+(S.idx+1)+' of '+S.total),h('p',{class:'mute'},plural(S.total-S.idx-(S.revealed?1:0),'song')+' left in the pool'));
   if(!c)return;
-  showTrack(c.id);
-  const k=[];
+  showTrack(c.id,c.art);rCtl();sync();
+  const me=S.players.find(p=>p.id===S.me),k=[];
+  const allIn=S.host&&!S.revealed&&c.all;
+  document.title=(allIn?'Everyone voted. ':'')+TITLE;
+  if(allIn&&lastAll!==c.id){lastAll=c.id;if(navigator.vibrate)navigator.vibrate(200)}
   if(S.revealed){
     const fresh=lastRev!==c.id;lastRev=c.id;
     const right=c.right.map(nameOf);
     k.push(h('div',{class:'reveal'},h('div',{class:'disc'+(fresh?'':' still')},h('span',{},nameOf(c.by))),h('p',{class:'mute'},right.length?'Guessed it: '+right.join(', '):'Nobody guessed it.')));
     if(S.host)k.push(h('button',{class:'pri',onclick:()=>send({t:'next'})},S.idx+1>=S.total?'Finish game':'Next song'));
   }else{
-    if(c.own)k.push(h('p',{class:'big'},'This one’s yours. Keep a straight face.'));
+    if(me&&me.away)k.push(h('p',{class:'big'},'You’re sitting this one out.'));
+    else if(c.own)k.push(h('p',{class:'big'},'This one’s yours. Keep a straight face.'));
     else{
       k.push(h('h3',{},'Who added this?'));
       k.push(h('div',{class:'grid'},S.players.filter(p=>p.id!==S.me).map(p=>h('button',{class:c.pick===p.id?'sel':'',onclick:()=>send({t:'vote',guess:p.id})},p.name))));
     }
-    k.push(h('p',{class:'mute'},c.got+' of '+c.need+' votes in'));
+    k.push(h('p',{class:'mute'},c.need?c.got+' of '+c.need+' votes in':'Nobody here to vote on this one.'));
+    if(allIn)k.push(h('p',{class:'ready',role:'status'},'Everyone who’s here has voted.'));
     if(S.host)k.push(h('button',{class:'pri',onclick:()=>send({t:'reveal'})},'Reveal who added it'));
   }
   $('vote').replaceChildren(...k);
@@ -175,7 +239,7 @@ function rDone(){
 }
 
 function rScores(){
-  $('scores').replaceChildren(h('h2',{},S.phase==='done'?'Final scores':'Scores'),...[...S.players].sort((a,b)=>b.score-a.score).map(p=>h('div',{class:'row'},h('span',{},p.name),h('strong',{},String(p.score)))));
+  $('scores').replaceChildren(h('h2',{},S.phase==='done'?'Final scores':'Scores'),...[...S.players].sort((a,b)=>b.score-a.score).map(p=>h('div',{class:'row'},h('span',{class:p.away?'off':''},p.name+(p.away?' (not present)':'')),h('span',{class:'rr'},h('strong',{},String(p.score)),awayBtn(p)))));
 }
 
 connect();
