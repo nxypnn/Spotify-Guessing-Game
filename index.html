@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Added This Song?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f1f3f8;--ink:#15142b;--mute:#5d6078;--pink:#ff3d7f;--gold:#ffd60a}
+@media (prefers-color-scheme:dark){:root{--paper:#15142b;--ink:#f1f3f8;--mute:#a4a8c4}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.45 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:520px;margin:0 auto;padding:28px 18px 64px}
+h1{font-size:clamp(2.2rem,9vw,3.2rem);line-height:.95;letter-spacing:-.03em;font-weight:800;margin:0 0 8px}
+h2{font-size:1.2rem;margin:26px 0 8px}h3{font-size:1.05rem;margin:18px 0 8px}
+.mute{color:var(--mute);margin:4px 0}
+section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--mute)}
+.row:last-child{border-bottom:0}
+label{display:block;font-weight:600;margin-bottom:6px}
+input,textarea{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
+button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
+button.pri{background:var(--pink);border-color:var(--pink);color:#15142b;width:100%;margin-top:12px;padding:13px}
+button.sel{background:var(--gold);border-color:var(--gold);color:#15142b}
+button.ghost{padding:3px 12px}
+button:disabled{opacity:.45;cursor:not-allowed}
+:is(button,input,textarea,a):focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.code{font-size:clamp(2.6rem,14vw,4rem);font-weight:800;letter-spacing:.14em;margin:0 0 8px;line-height:1}
+.big{font-size:1.8rem;font-weight:800;line-height:1.1;margin:6px 0}
+iframe{width:100%;height:152px;border:0;border-radius:12px;display:block;margin-bottom:6px}
+a{color:var(--ink)}
+.off{color:var(--mute)}
+.disc{width:230px;height:230px;border-radius:50%;margin:10px auto 14px;display:grid;place-items:center;
+  background:radial-gradient(circle,var(--pink) 0 33%,transparent 33.5%),repeating-radial-gradient(circle,#161616 0 3px,#2a2a2a 3px 6px);
+  animation:drop .7s cubic-bezier(.2,.8,.2,1)}
+.disc.still{animation:none}
+.disc span{max-width:130px;text-align:center;font-weight:800;line-height:1.05;overflow-wrap:anywhere;color:#15142b}
+.reveal{text-align:center}
+@keyframes drop{from{transform:rotate(-220deg) scale(.5);opacity:0}}
+@media (prefers-reduced-motion:reduce){.disc{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Who added this song?</h1>
+<p id="msg" class="mute" role="status"></p>
+
+<section id="home">
+  <label for="name">Your name</label>
+  <input id="name" maxlength="20" autocomplete="nickname">
+  <button id="create" class="pri">Start a new game</button>
+  <h2>Joining a friend’s game?</h2>
+  <label for="code">Room code</label>
+  <input id="code" maxlength="4" autocapitalize="characters" autocomplete="off">
+  <button id="join">Join game</button>
+</section>
+
+<section id="lobby" hidden>
+  <p class="mute">Room code</p>
+  <p class="code" id="rcode"></p>
+  <button id="copy">Copy invite link</button>
+  <h2>Players</h2>
+  <div id="roster"></div>
+  <h2>Your songs</h2>
+  <p class="mute">Paste Spotify track links, one per line.</p>
+  <textarea id="links" rows="4" placeholder="https://open.spotify.com/track/…"></textarea>
+  <button id="add">Add to the pool</button>
+  <div id="mine"></div>
+  <p id="info" class="mute"></p>
+  <div id="hostbox"><button id="start" class="pri">Start the game</button></div>
+  <p id="wait" class="mute">Waiting for the host to start.</p>
+</section>
+
+<section id="play" hidden><div id="head"></div><div id="player"></div><div id="vote"></div></section>
+<section id="done" hidden></section>
+<section id="scores" hidden></section>
+</main>
+
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e.addEventListener(x.slice(2),v);else e.setAttribute(x,v)}for(const c of k.flat())if(c!=null)e.append(c);return e};
+const store={get:k=>{try{return localStorage.getItem(k)||''}catch{return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const plural=(n,w)=>n+' '+w+(n===1?'':'s');
+let pid=store.get('pid');
+if(!pid){pid=(Math.random().toString(36).slice(2)+'0000000000').slice(0,10);store.set('pid',pid)}
+let ws,S=null,tries=0,mt,lastRev='';
+
+const msg=t=>{$('msg').textContent=t||'';clearTimeout(mt);if(t)mt=setTimeout(()=>{$('msg').textContent=''},5000)};
+const send=o=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))};
+
+function connect(){
+  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
+  ws.onopen=()=>{tries=0;const r=store.get('room');if(r)send({t:'join',room:r,name:store.get('name'),pid})};
+  ws.onmessage=e=>{
+    const d=JSON.parse(e.data);
+    if(d.err){msg(d.err);if(d.err.startsWith('No game')){store.set('room','');S=null;render()}return}
+    S=d;store.set('room',d.room);render();
+  };
+  ws.onclose=()=>setTimeout(connect,Math.min(1000*++tries,8000));
+}
+setInterval(()=>send({t:'ping'}),25000);
+
+$('name').value=store.get('name');
+$('code').value=(new URLSearchParams(location.search).get('room')||'').toUpperCase();
+const nameOk=()=>{const n=$('name').value.trim();if(!n){msg('Enter your name first.');return null}store.set('name',n);return n};
+$('create').onclick=()=>{const n=nameOk();if(n)send({t:'create',name:n,pid})};
+$('join').onclick=()=>{const n=nameOk();if(!n)return;if(!$('code').value.trim())return msg('Enter the room code.');send({t:'join',room:$('code').value,name:n,pid})};
+$('copy').onclick=()=>{const u=location.origin+'/?room='+S.room;(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>msg('Invite link copied.'),()=>msg(u))};
+$('add').onclick=()=>{if($('links').value.trim()){send({t:'add',text:$('links').value});$('links').value=''}};
+$('start').onclick=()=>send({t:'start'});
+
+function render(){
+  $('home').hidden=!!S;
+  for(const k of['lobby','play','done'])$(k).hidden=!S||S.phase!==k;
+  $('scores').hidden=!S||S.phase==='lobby';
+  if(!S)return;
+  ({lobby:rLobby,play:rPlay,done:rDone})[S.phase]();
+  rScores();
+}
+const nameOf=id=>(S.players.find(p=>p.id===id)||{name:'?'}).name;
+
+function rLobby(){
+  $('rcode').textContent=S.room;
+  $('roster').replaceChildren(...S.players.map(p=>h('div',{class:'row'},h('span',{class:p.online?'':'off'},p.name+(p.id===S.me?' (you)':'')+(p.online?'':' (away)')),h('span',{class:'mute'},plural(p.songs,'song')))));
+  $('mine').replaceChildren(...S.mine.map(id=>h('div',{class:'row'},h('a',{href:'https://open.spotify.com/track/'+id,target:'_blank',rel:'noopener'},'Track …'+id.slice(-5)),h('button',{class:'ghost',onclick:()=>send({t:'remove',id})},'Remove'))));
+  const total=S.players.reduce((a,p)=>a+p.songs,0);
+  $('info').textContent=plural(total,'song')+' in the pool, '+plural(S.players.length,'player')+'.';
+  $('hostbox').hidden=!S.host;$('wait').hidden=S.host;
+  $('start').disabled=total<1||S.players.length<2;
+}
+
+function showTrack(id){
+  const box=$('player');
+  if(box.dataset.id===id)return;
+  box.dataset.id=id;
+  box.replaceChildren(
+    h('iframe',{src:'https://open.spotify.com/embed/track/'+id,allow:'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture',title:'Spotify player'}),
+    h('a',{href:'https://open.spotify.com/track/'+id,target:'_blank',rel:'noopener'},'Player not loading? Open in Spotify'));
+}
+
+function rPlay(){
+  const c=S.cur;
+  $('head').replaceChildren(h('h2',{},'Song '+(S.idx+1)+' of '+S.total),h('p',{class:'mute'},plural(S.total-S.idx-(S.revealed?1:0),'song')+' left in the pool'));
+  if(!c)return;
+  showTrack(c.id);
+  const k=[];
+  if(S.revealed){
+    const fresh=lastRev!==c.id;lastRev=c.id;
+    const right=c.right.map(nameOf);
+    k.push(h('div',{class:'reveal'},h('div',{class:'disc'+(fresh?'':' still')},h('span',{},nameOf(c.by))),h('p',{class:'mute'},right.length?'Guessed it: '+right.join(', '):'Nobody guessed it.')));
+    if(S.host)k.push(h('button',{class:'pri',onclick:()=>send({t:'next'})},S.idx+1>=S.total?'Finish game':'Next song'));
+  }else{
+    if(c.own)k.push(h('p',{class:'big'},'This one’s yours. Keep a straight face.'));
+    else{
+      k.push(h('h3',{},'Who added this?'));
+      k.push(h('div',{class:'grid'},S.players.filter(p=>p.id!==S.me).map(p=>h('button',{class:c.pick===p.id?'sel':'',onclick:()=>send({t:'vote',guess:p.id})},p.name))));
+    }
+    k.push(h('p',{class:'mute'},c.got+' of '+c.need+' votes in'));
+    if(S.host)k.push(h('button',{class:'pri',onclick:()=>send({t:'reveal'})},'Reveal who added it'));
+  }
+  $('vote').replaceChildren(...k);
+}
+
+function rDone(){
+  const top=Math.max(0,...S.players.map(p=>p.score)),w=S.players.filter(p=>p.score===top).map(p=>p.name);
+  $('done').replaceChildren(
+    h('h2',{},'That’s every song!'),
+    h('p',{class:'big'},top>0?'Winner: '+w.join(' & '):'Nobody scored. Tough crowd.'),
+    S.host?h('button',{class:'pri',onclick:()=>send({t:'reset'})},'Play again'):h('p',{class:'mute'},'Waiting for the host to start another round.'));
+}
+
+function rScores(){
+  $('scores').replaceChildren(h('h2',{},S.phase==='done'?'Final scores':'Scores'),...[...S.players].sort((a,b)=>b.score-a.score).map(p=>h('div',{class:'row'},h('span',{},p.name),h('strong',{},String(p.score)))));
+}
+
+connect();
+})();
+</script>
+</body>
+</html>
