@@ -1,9 +1,12 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const { WebSocketServer } = require('ws');
 
+const MAX_PLAYERS = 20, MAX_SONGS_EACH = 20, MAX_SONGS = 400;
+
 const page = fs.readFileSync(path.join(__dirname, 'index.html'));
 const server = http.createServer((req, res) => {
-  if (req.url === '/healthz') return res.end('ok');
+  // Open /healthz in a browser to check that saving to the database is on.
+  if (req.url === '/healthz') return res.end('ok db=' + (pool ? 'on' : 'off') + ' games=' + rooms.size);
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(page);
 });
@@ -17,12 +20,13 @@ const save = r => dirty.add(r.code);
 const toJSON = r => ({
   code: r.code, host: r.host, phase: r.phase, idx: r.idx, revealed: r.revealed, order: r.order, songs: r.songs, touched: r.touched,
   players: [...r.players].map(([id, p]) => [id, { name: p.name, away: p.away }]),
-  votes: [...r.votes].map(([k, m]) => [k, [...m]]), scores: [...r.scores],
+  votes: [...r.votes].map(([k, m]) => [k, [...m]]), scores: [...r.scores], alias: [...r.alias],
 });
 const fromJSON = j => ({
   code: j.code, host: j.host, phase: j.phase, idx: j.idx, revealed: j.revealed, order: j.order, songs: j.songs, touched: j.touched,
-  players: new Map(j.players.map(([id, p]) => [id, { name: p.name, away: !!p.away, ws: null }])),
-  votes: new Map(j.votes.map(([k, a]) => [k, new Map(a)])), scores: new Map(j.scores), playing: false, seq: 0,
+  players: new Map(j.players.map(([id, p]) => [id, { name: p.name, away: !!p.away, socks: new Set() }])),
+  votes: new Map(j.votes.map(([k, a]) => [k, new Map(a)])), scores: new Map(j.scores), alias: new Map(j.alias || []),
+  playing: false, seq: 0,
 });
 async function initDb() {
   const url = process.env.DATABASE_URL;
@@ -36,16 +40,35 @@ async function initDb() {
     console.log('Loaded ' + rows.length + ' saved games.');
   } catch (e) { console.error('Database unavailable, using memory only:', e.message); pool = null; }
 }
-setInterval(async () => {
-  if (!pool || !dirty.size) return;
-  for (const c of [...dirty]) {
-    dirty.delete(c);
-    const r = rooms.get(c);
-    if (!r) continue;
-    try { await pool.query('INSERT INTO rooms (code, data) VALUES ($1, $2) ON CONFLICT (code) DO UPDATE SET data = $2', [c, JSON.stringify(toJSON(r))]); }
-    catch (e) { console.error('Save failed:', e.message); dirty.add(c); }
-  }
-}, 2000);
+let flushing = false;
+async function flush(all) {
+  if (!pool || flushing) return;
+  flushing = true;
+  try {
+    for (const c of all ? [...rooms.keys()] : [...dirty]) {
+      dirty.delete(c);
+      const r = rooms.get(c);
+      if (!r) continue;
+      try { await pool.query('INSERT INTO rooms (code, data) VALUES ($1, $2) ON CONFLICT (code) DO UPDATE SET data = $2', [c, JSON.stringify(toJSON(r))]); }
+      catch (e) { console.error('Save failed:', e.message); dirty.add(c); }
+    }
+  } finally { flushing = false; }
+}
+setInterval(() => flush(false), 2000);
+
+// When Render stops this copy (a deploy or restart), save every game first.
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  const bail = setTimeout(() => process.exit(0), 8000);
+  while (flushing) await new Promise(res => setTimeout(res, 50));
+  await flush(true);
+  clearTimeout(bail);
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const newCode = () => {
@@ -56,6 +79,9 @@ const newCode = () => {
 const trackIds = t => [...new Set([...t.matchAll(/(?:track\/|spotify:track:)([A-Za-z0-9]{22})/g)].map(x => x[1]))];
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const here = (r, id) => { const p = r.players.get(id); return !!p && !p.away; };
+const norm = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+// Another player in the room with the same name (ignoring case and extra spaces).
+const findTwin = (room, name, exceptId) => [...room.players].find(([id, p]) => id !== exceptId && norm(p.name) === norm(name));
 
 // Album cover for the background, from Spotify's public oEmbed lookup.
 async function fetchArt(r, song) {
@@ -72,7 +98,7 @@ function view(r, pid) {
   const cur = r.phase === 'play' ? r.songs.find(s => s.id === r.order[r.idx]) : null;
   const v = {
     room: r.code, phase: r.phase, me: pid, host: r.host === pid,
-    players: [...r.players].map(([id, p]) => ({ id, name: p.name, online: !!p.ws, away: p.away,
+    players: [...r.players].map(([id, p]) => ({ id, name: p.name, online: p.socks.size > 0, away: p.away,
       songs: r.songs.filter(s => s.by === id).length, score: r.scores.get(id) || 0 })),
     mine: r.songs.filter(s => s.by === pid).map(s => s.id),
     total: r.order.length, idx: r.idx, revealed: r.revealed, playing: r.playing, seq: r.seq,
@@ -87,46 +113,59 @@ function view(r, pid) {
   return v;
 }
 function send(r) {
-  for (const [pid, p] of r.players) if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(view(r, pid)));
+  for (const [pid, p] of r.players) {
+    if (!p.socks.size) continue;
+    const text = JSON.stringify(view(r, pid));
+    for (const w of p.socks) if (w.readyState === 1) w.send(text);
+  }
 }
 
 wss.on('connection', ws => {
   let r = null, pid = null;
-  const err = s => ws.send(JSON.stringify({ err: s }));
+  const err = s => { try { ws.send(JSON.stringify({ err: s })); } catch {} };
+  ws.on('error', () => {});
 
-  ws.on('message', raw => {
+  function handle(raw) {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || m.t === 'ping') return;
 
     if (m.t === 'create' || m.t === 'join') {
       if (typeof m.pid !== 'string' || !/^[a-z0-9]{6,16}$/.test(m.pid)) return;
-      const name = String(m.name || '').trim().slice(0, 20);
+      const name = String(m.name || '').trim().replace(/\s+/g, ' ').slice(0, 20);
       let room;
       if (m.t === 'create') {
         if (!name) return err('Enter your name first.');
         room = { code: newCode(), host: m.pid, phase: 'lobby', players: new Map(), songs: [], order: [], idx: 0, revealed: false,
-                 votes: new Map(), scores: new Map(), playing: false, seq: 0, touched: Date.now() };
+                 votes: new Map(), scores: new Map(), alias: new Map(), playing: false, seq: 0, touched: Date.now() };
         rooms.set(room.code, room);
       } else {
         room = rooms.get(String(m.room || '').trim().toUpperCase());
         if (!room) return err('No game with that code.');
       }
-      const p = room.players.get(m.pid);
+      // A device we already know keeps its player. A new device that types the
+      // name of an existing player becomes that same player (phone + laptop).
+      let id = room.alias.get(m.pid) || m.pid;
+      let p = room.players.get(id);
+      if (!p && m.t === 'join' && name) {
+        const twin = findTwin(room, name, null);
+        if (twin) { id = twin[0]; p = twin[1]; room.alias.set(m.pid, id); }
+      }
       if (!p) {
         if (!name) return err('Enter your name first.');
-        if (room.phase !== 'lobby') return err('That game has already started.');
-        if (room.players.size >= 12) return err('That game is full.');
-        room.players.set(m.pid, { name, away: false, ws });
-      } else {
-        if (p.ws && p.ws !== ws) p.ws.close();
-        p.ws = ws;
+        if (room.phase !== 'lobby') return err('That game has already started. To get back in, use the exact name you joined with.');
+        if (room.players.size >= MAX_PLAYERS) return err('That game is full.');
+        p = { name, away: false, socks: new Set() };
+        room.players.set(id, p);
       }
-      r = room; pid = m.pid;
+      p.socks.add(ws);
+      if (p.socks.size > 5) { const old = p.socks.values().next().value; p.socks.delete(old); old.close(); }
+      r = room; pid = id;
+      r.touched = Date.now();
       save(r);
       return send(r);
     }
 
-    if (!r || !pid) return;
+    if (!r || !pid || !r.players.has(pid)) return;
     r.touched = Date.now();
     const host = r.host === pid;
     const curId = r.order[r.idx], cur = r.songs.find(s => s.id === curId);
@@ -135,7 +174,7 @@ wss.on('connection', ws => {
       case 'add':
         if (r.phase !== 'lobby') break;
         for (const id of trackIds(String(m.text || ''))) {
-          if (r.songs.length >= 200 || r.songs.filter(s => s.by === pid).length >= 20) break;
+          if (r.songs.length >= MAX_SONGS || r.songs.filter(s => s.by === pid).length >= MAX_SONGS_EACH) break;
           if (!r.songs.some(s => s.id === id)) { const s = { id, by: pid, art: '' }; r.songs.push(s); fetchArt(r, s); }
         }
         break;
@@ -145,6 +184,29 @@ wss.on('connection', ws => {
       case 'away':
         if (host && r.players.has(m.id)) r.players.get(m.id).away = !!m.away;
         break;
+      case 'kick': {
+        // Host removes a player. Their songs move to a same-name player if there
+        // is one (a duplicate entry), otherwise they leave the pool. Once the
+        // game is running, a player whose songs are in play can't be removed.
+        const id = String(m.id || ''), p = r.players.get(id);
+        if (!host || !p || id === r.host) break;
+        const mine = r.songs.filter(s => s.by === id), twin = findTwin(r, p.name, id);
+        if (!twin && r.phase !== 'lobby' && mine.length) { err('Their songs are already in the game. Mark them not present instead.'); break; }
+        if (twin) {
+          mine.forEach(s => { s.by = twin[0]; });
+          r.scores.set(twin[0], (r.scores.get(twin[0]) || 0) + (r.scores.get(id) || 0));
+        } else r.songs = r.songs.filter(s => s.by !== id);
+        r.scores.delete(id);
+        for (const [sid, vs] of r.votes) {
+          vs.delete(id);
+          for (const [voter, guess] of [...vs]) if (guess === id) { if (twin) vs.set(voter, twin[0]); else vs.delete(voter); }
+          if (!vs.size) r.votes.delete(sid);
+        }
+        for (const [k, v] of [...r.alias]) if (k === id || v === id) r.alias.delete(k);
+        r.players.delete(id);
+        for (const w of p.socks) { try { w.send(JSON.stringify({ kicked: true })); } catch {} }
+        break;
+      }
       case 'start':
         if (host && r.phase === 'lobby' && r.songs.length && r.players.size > 1 && [...r.players.values()].some(p => !p.away)) {
           r.order = shuffle(r.songs.map(s => s.id)); r.idx = 0; r.revealed = false; r.votes = new Map();
@@ -179,12 +241,15 @@ wss.on('connection', ws => {
     }
     save(r);
     send(r);
-  });
+  }
+
+  // One bad message must never take the whole server (and every game) down.
+  ws.on('message', raw => { try { handle(raw); } catch (e) { console.error('Message error:', e); } });
 
   ws.on('close', () => {
     if (!r || !pid) return;
     const p = r.players.get(pid);
-    if (p && p.ws === ws) { p.ws = null; send(r); }
+    if (p && p.socks.delete(ws)) send(r);
   });
 });
 

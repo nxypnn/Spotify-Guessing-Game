@@ -19,9 +19,10 @@ h1{font-size:clamp(2.2rem,9vw,3.2rem);line-height:.95;letter-spacing:-.03em;font
 h2{font-size:1.2rem;margin:26px 0 8px}h3{font-size:1.05rem;margin:18px 0 8px}
 .mute{color:var(--mute);margin:4px 0}
 section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
-.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--mute)}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px;padding:8px 0;border-bottom:1px solid var(--mute)}
 .row:last-child{border-bottom:0}
-.rr{display:flex;align-items:center;gap:10px}
+.rr{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px 10px}
+.btns{display:contents}
 label{display:block;font-weight:600;margin-bottom:6px}
 input,textarea{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
 button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
@@ -63,6 +64,7 @@ a{color:var(--ink)}
   <label for="code">Room code</label>
   <input id="code" maxlength="4" autocapitalize="characters" autocomplete="off">
   <button id="join">Join game</button>
+  <p class="mute">Rejoining? Enter the same name you used before and you’ll be the same player, on any device.</p>
 </section>
 
 <section id="lobby" hidden>
@@ -114,6 +116,7 @@ function connect(){
   ws.onopen=()=>{tries=0;const r=store.get('room');if(r)send({t:'join',room:r,name:store.get('name'),pid})};
   ws.onmessage=e=>{
     const d=JSON.parse(e.data);
+    if(d.kicked){store.set('room','');S=null;rmId='';render();msg('The host removed you from the game.');return}
     if(d.err){msg(d.err);if(d.err.startsWith('No game')){store.set('room','');S=null;render()}return}
     S=d;store.set('room',d.room);render();
   };
@@ -147,7 +150,20 @@ function render(){
   rScores();
 }
 const nameOf=id=>(S.players.find(p=>p.id===id)||{name:'?'}).name;
-const awayBtn=p=>S.host?h('button',{class:'ghost',onclick:()=>send({t:'away',id:p.id,away:!p.away})},p.away?'Mark present':'Mark not present'):null;
+const norm=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+let rmId='',rmT;
+function askRemove(p){
+  const twin=S.players.find(q=>q.id!==p.id&&norm(q.name)===norm(p.name));
+  if(S.phase!=='lobby'&&p.songs&&!twin){msg('Their songs are already in the game. Mark them not present instead.');return}
+  if(rmId===p.id){clearTimeout(rmT);rmId='';send({t:'kick',id:p.id});return}
+  rmId=p.id;clearTimeout(rmT);rmT=setTimeout(()=>{rmId='';if(S)render()},5000);
+  const songs=!p.songs?'':twin?' Their '+plural(p.songs,'song')+' will move to the other '+twin.name+'.':' Their '+plural(p.songs,'song')+' will leave the pool.';
+  msg('Remove '+p.name+'?'+songs+' Tap Remove again to confirm.');
+  render();
+}
+const awayBtn=p=>S.host?h('span',{class:'btns'},
+  h('button',{class:'ghost',onclick:()=>send({t:'away',id:p.id,away:!p.away})},p.away?'Mark present':'Mark not present'),
+  p.id===S.me?null:h('button',{class:'ghost',onclick:()=>askRemove(p)},rmId===p.id?'Tap again':'Remove')):null;
 const label=p=>p.name+(p.id===S.me?' (you)':'')+(p.away?' (not present)':p.online?'':' (offline)');
 
 function rLobby(){
