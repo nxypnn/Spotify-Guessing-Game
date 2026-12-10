@@ -23,6 +23,8 @@ section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
 .row:last-child{border-bottom:0}
 .rr{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px 10px}
 .btns{display:contents}
+.now{font-weight:800}
+#plbox{margin:10px 0}
 label{display:block;font-weight:600;margin-bottom:6px}
 input,textarea{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
 button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
@@ -91,6 +93,15 @@ a{color:var(--ink)}
   <div id="vote"></div>
 </section>
 <section id="done" hidden></section>
+<section id="playlist" hidden>
+  <h2>Playlist</h2>
+  <p class="mute" id="plinfo"></p>
+  <iframe id="plframe" title="Spotify player" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>
+  <div class="rr"><button id="plprev">Previous song</button><button id="plnext">Next song</button></div>
+  <button id="plcopy" class="pri">Copy all Spotify links</button>
+  <textarea id="plbox" rows="6" readonly hidden aria-label="All Spotify links"></textarea>
+  <div id="pllist"></div>
+</section>
 <section id="scores" hidden></section>
 </main>
 
@@ -144,9 +155,11 @@ function render(){
   $('home').hidden=!!S;
   for(const k of['lobby','play','done'])$(k).hidden=!S||S.phase!==k;
   $('scores').hidden=!S||S.phase==='lobby';
+  $('playlist').hidden=!S||S.phase!=='done'||!S.list;
   if(!S){setBg('');return}
   if(S.phase!=='play'){setBg('');document.title=TITLE}
   ({lobby:rLobby,play:rPlay,done:rDone})[S.phase]();
+  if(!$('playlist').hidden)rPlaylist();
   rScores();
 }
 const nameOf=id=>(S.players.find(p=>p.id===id)||{name:'?'}).name;
@@ -251,12 +264,44 @@ function rDone(){
   $('done').replaceChildren(
     h('h2',{},'That’s every song!'),
     h('p',{class:'big'},top>0?'Winner: '+w.join(' & '):'Nobody scored. Tough crowd.'),
-    S.host?h('button',{class:'pri',onclick:()=>send({t:'reset'})},'Play again'):h('p',{class:'mute'},'Waiting for the host to start another round.'));
+    S.host?h('button',{class:'pri',onclick:e=>{if(e.target.dataset.a)send({t:'reset'});else{e.target.dataset.a='1';e.target.textContent='Tap again to clear all songs and the playlist'}}},'Play again'):h('p',{class:'mute'},'Waiting for the host to start another round.'));
 }
 
 function rScores(){
   $('scores').replaceChildren(h('h2',{},S.phase==='done'?'Final scores':'Scores'),...[...S.players].sort((a,b)=>b.score-a.score).map(p=>h('div',{class:'row'},h('span',{class:p.away?'off':''},p.name+(p.away?' (not present)':'')),h('span',{class:'rr'},h('strong',{},String(p.score)),awayBtn(p)))));
 }
+
+// ---- Playlist: every song from the finished game. The player lives outside the
+// rebuilt parts of the page so a refresh from the server never interrupts a song.
+let plIdx=0,plSig='';
+const trackUrl=id=>'https://open.spotify.com/track/'+id;
+const embedUrl=id=>'https://open.spotify.com/embed/track/'+id;
+function plPlay(i){
+  const l=S&&S.list;if(!l||!l.length)return;
+  plIdx=(i+l.length)%l.length;
+  $('plframe').src=embedUrl(l[plIdx].id);
+  plSig='';rPlaylist();
+}
+function rPlaylist(){
+  const l=S.list;
+  if(!l.length){$('plinfo').textContent='No songs in this game.';return}
+  if(plIdx>=l.length)plIdx=0;
+  if(!$('plframe').getAttribute('src'))$('plframe').src=embedUrl(l[plIdx].id);
+  const sig=l.map(s=>s.id+'|'+s.title+'|'+s.by).join()+'#'+plIdx;
+  if(sig===plSig)return;plSig=sig;
+  $('plinfo').textContent=plural(l.length,'song')+', in the order they were played.';
+  $('pllist').replaceChildren(...l.map((s,i)=>h('div',{class:'row'},
+    h('span',{class:i===plIdx?'now':''},(i+1)+'. '+(s.title||'Track …'+s.id.slice(-5)),s.by?h('span',{class:'mute'},' (added by '+s.by+')'):null),
+    h('span',{class:'rr'},h('button',{class:'ghost',onclick:()=>plPlay(i)},'Play'),h('a',{href:trackUrl(s.id),target:'_blank',rel:'noopener'},'Open in Spotify')))));
+}
+$('plprev').onclick=()=>plPlay(plIdx-1);
+$('plnext').onclick=()=>plPlay(plIdx+1);
+$('plcopy').onclick=()=>{
+  const l=(S&&S.list)||[],text=l.map(s=>trackUrl(s.id)).join('\n'),box=$('plbox');
+  (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject()).then(
+    ()=>msg('Copied '+plural(l.length,'link')+'.'),
+    ()=>{box.hidden=false;box.value=text;box.focus();box.select();msg('Select and copy the links below.')});
+};
 
 connect();
 })();

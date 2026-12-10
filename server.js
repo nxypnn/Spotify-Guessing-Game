@@ -88,7 +88,10 @@ async function fetchArt(r, song) {
   try {
     const res = await fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent('https://open.spotify.com/track/' + song.id), { signal: AbortSignal.timeout(6000) });
     const j = await res.json();
-    if (/^https:\/\/[A-Za-z0-9._~\/-]+$/.test(j.thumbnail_url || '')) { song.art = j.thumbnail_url; save(r); send(r); }
+    let changed = false;
+    if (/^https:\/\/[A-Za-z0-9._~\/-]+$/.test(j.thumbnail_url || '')) { song.art = j.thumbnail_url; changed = true; }
+    if (typeof j.title === 'string' && j.title.trim()) { song.title = j.title.trim().slice(0, 120); changed = true; }
+    if (changed) { save(r); send(r); }
   } catch {}
 }
 
@@ -109,6 +112,11 @@ function view(r, pid) {
     const need = [...r.players].filter(([id, p]) => !p.away && id !== cur.by).length;
     v.cur = { id: cur.id, art: cur.art || '', own: cur.by === pid, pick: vs.get(pid) || null, got: voters.length, need, all: need > 0 && voters.length >= need };
     if (r.revealed) { v.cur.by = cur.by; v.cur.right = voters.filter(([, g]) => g === cur.by).map(([id]) => id); }
+  }
+  // Once the game is over, everyone gets the full song list for the playlist.
+  if (r.phase === 'done') {
+    v.list = r.order.map(id => r.songs.find(s => s.id === id)).filter(Boolean)
+      .map(s => ({ id: s.id, title: s.title || '', by: (r.players.get(s.by) || {}).name || '' }));
   }
   return v;
 }
@@ -161,6 +169,11 @@ wss.on('connection', ws => {
       if (p.socks.size > 5) { const old = p.socks.values().next().value; p.socks.delete(old); old.close(); }
       r = room; pid = id;
       r.touched = Date.now();
+      // Games finished before song titles were saved: look the titles up once.
+      if (room.phase === 'done' && !room.metaAsked) {
+        room.metaAsked = true;
+        (async () => { for (const s of room.songs.filter(s => !s.title)) await fetchArt(room, s); })();
+      }
       save(r);
       return send(r);
     }
@@ -211,7 +224,7 @@ wss.on('connection', ws => {
         if (host && r.phase === 'lobby' && r.songs.length && r.players.size > 1 && [...r.players.values()].some(p => !p.away)) {
           r.order = shuffle(r.songs.map(s => s.id)); r.idx = 0; r.revealed = false; r.votes = new Map();
           r.playing = false; r.seq++; r.phase = 'play';
-          r.songs.filter(s => !s.art).forEach(s => fetchArt(r, s));
+          r.songs.filter(s => !s.art || !s.title).forEach(s => fetchArt(r, s));
         }
         break;
       case 'play': case 'pause':
