@@ -25,6 +25,7 @@ section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
 .btns{display:contents}
 .now{font-weight:800}
 #plbox{margin:10px 0}
+button.wide{width:100%;margin-top:10px;padding:12px}
 label{display:block;font-weight:600;margin-bottom:6px}
 input,textarea{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
 button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
@@ -99,6 +100,7 @@ a{color:var(--ink)}
   <iframe id="plframe" title="Spotify player" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>
   <div class="rr"><button id="plprev">Previous song</button><button id="plnext">Next song</button></div>
   <button id="plcopy" class="pri">Copy all Spotify links</button>
+  <button id="plsolo" class="wide">Copy for single-player</button>
   <textarea id="plbox" rows="6" readonly hidden aria-label="All Spotify links"></textarea>
   <div id="pllist"></div>
 </section>
@@ -301,6 +303,13 @@ $('plcopy').onclick=()=>{
   (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject()).then(
     ()=>msg('Copied '+plural(l.length,'link')+'.'),
     ()=>{box.hidden=false;box.value=text;box.focus();box.select();msg('Select and copy the links below.')});
+};
+// Songs plus who added each one, for the single-player page.
+$('plsolo').onclick=()=>{
+  const l=(S&&S.list)||[],box=$('plbox'),text=JSON.stringify(l.map(s=>({id:s.id,title:s.title,by:s.by})));
+  (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject()).then(
+    ()=>msg('Copied '+plural(l.length,'song')+' with who added them. Paste it into the single-player page.'),
+    ()=>{box.hidden=false;box.value=text;box.focus();box.select();msg('Select and copy the text below.')});
 };
 
 connect();
