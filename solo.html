@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Added This Song? Solo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#f1f3f8;--ink:#15142b;--mute:#5d6078;--pink:#ff3d7f;--gold:#ffd60a}
+@media (prefers-color-scheme:dark){:root{--paper:#15142b;--ink:#f1f3f8;--mute:#a4a8c4}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.45 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif}
+#bg{position:fixed;inset:-40px;z-index:-1;background-size:cover;background-position:center;filter:blur(36px) saturate(1.3);opacity:0;transition:opacity .35s;pointer-events:none}
+main{position:relative;max-width:520px;margin:0 auto;padding:28px 18px 64px}
+h1{font-size:clamp(2.2rem,9vw,3.2rem);line-height:.95;letter-spacing:-.03em;font-weight:800;margin:0 0 8px}
+h2{font-size:1.2rem;margin:26px 0 8px}h3{font-size:1.05rem;margin:18px 0 8px}
+h2:focus{outline:none}
+.mute{color:var(--mute);margin:4px 0}
+section{margin-top:22px;padding-top:18px;border-top:2px solid var(--ink)}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px;padding:8px 0;border-bottom:1px solid var(--mute)}
+.row:last-child{border-bottom:0}
+label{display:block;font-weight:600;margin-bottom:6px}
+input,textarea,select{font:inherit;width:100%;color:var(--ink);background:transparent;border:2px solid var(--ink);border-radius:12px;padding:11px 12px;margin-bottom:10px}
+select option{color:#15142b;background:#f1f3f8}
+button{font:inherit;font-weight:600;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:999px;padding:9px 16px;cursor:pointer}
+button.pri{background:var(--pink);border-color:var(--pink);color:#15142b;width:100%;margin-top:12px;padding:13px}
+button.wide{width:100%;margin-top:10px;padding:12px}
+button.sel{background:var(--gold);border-color:var(--gold);color:#15142b}
+button.ghost{padding:3px 12px;margin-top:22px}
+button:disabled{opacity:.45;cursor:not-allowed}
+:is(button,input,textarea,select,a):focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.big{font-size:1.8rem;font-weight:800;line-height:1.1;margin:6px 0}
+.result{border:2px solid var(--ink);border-radius:14px;padding:12px 16px;margin:16px 0 0}
+.result p{margin:4px 0}
+iframe{width:100%;height:152px;border:0;border-radius:12px;display:block;margin-bottom:6px}
+a{color:var(--ink)}
+@media (prefers-reduced-motion:reduce){#bg{transition:none}}
+</style>
+</head>
+<body>
+<div id="bg" aria-hidden="true"></div>
+<main>
+<h1>Who added this song?</h1>
+<p class="mute">Solo mode. Guess who added each song. Nobody else needs to be online.</p>
+<p id="msg" class="mute" role="status"></p>
+
+<section id="setup" hidden>
+  <div id="paste">
+    <h2>Load the songs</h2>
+    <p class="mute">On the finished game, tap “Copy for single-player” and paste it here. You can also type one song per line: a Spotify link, then the name of whoever added it.</p>
+    <label for="data">Game data</label>
+    <textarea id="data" rows="7" placeholder="https://open.spotify.com/track/… Bob"></textarea>
+    <button id="load" class="pri">Load songs</button>
+  </div>
+  <div id="opts" hidden>
+    <h2 id="intro"></h2>
+    <p class="mute" id="whonote"></p>
+    <label for="who">Who are you?</label>
+    <select id="who"></select>
+    <button id="go" class="pri">Start guessing</button>
+    <button id="other" class="wide">Use different songs</button>
+  </div>
+</section>
+
+<section id="game" hidden>
+  <div id="head"></div>
+  <div id="player"></div>
+  <div id="vote"></div>
+  <button id="restart" class="ghost">Start over</button>
+</section>
+
+<section id="end" hidden></section>
+</main>
+
+<script>
+// To bake a game into this file, replace null below with the song list (a JSON array).
+const EMBEDDED=/*DATA*/null/*END*/;
+
+(()=>{
+const $=id=>document.getElementById(id);
+const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e.addEventListener(x.slice(2),v);else e.setAttribute(x,v)}for(const c of k.flat())if(c!=null)e.append(c);return e};
+const store={get:k=>{try{return localStorage.getItem(k)||''}catch{return ''}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}},del:k=>{try{localStorage.removeItem(k)}catch{}}};
+const plural=(n,w)=>n+' '+w+(n===1?'':'s');
+const norm=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+const clean=s=>String(s||'').trim().replace(/\s+/g,' ').slice(0,30);
+const trackUrl=id=>'https://open.spotify.com/track/'+id;
+const idOf=x=>{const m=String(x||'').match(/(?:track\/|spotify:track:|^)([A-Za-z0-9]{22})(?![A-Za-z0-9])/);return m?m[1]:''};
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+let mt;const msg=t=>{$('msg').textContent=t||'';clearTimeout(mt);if(t)mt=setTimeout(()=>{$('msg').textContent=''},6000)};
+
+let DATA=null,G=null,byId={},meta={},bgUrl='',bgT,rsT;
+
+// ---- reading the songs ----
+function build(rows){
+  const seen=new Set(),songs=[],spell={};let skipped=0;
+  for(const r of rows){
+    const id=idOf(r&&r.id),by=clean(r&&r.by);
+    if(!id||seen.has(id))continue;
+    if(!by){skipped++;continue}
+    seen.add(id);
+    const k=norm(by);if(!spell[k])spell[k]=by;
+    songs.push({id,by:spell[k],title:String((r&&r.title)||'').slice(0,120)});
+    if(songs.length>=500)break;
+  }
+  return{songs,names:[...new Set(songs.map(s=>s.by))],skipped};
+}
+function parse(text){
+  text=String(text||'').trim();
+  if(!text)return{error:'Paste the songs first.'};
+  let rows;
+  if(text[0]==='['||text[0]==='{'){
+    let j;try{j=JSON.parse(text)}catch{return{error:'That doesn’t look like valid game data. Copy it again from the finished game.'}}
+    const a=Array.isArray(j)?j:(j&&(j.songs||j.list))||[];
+    rows=a.map(o=>({id:o&&(o.id||o.track||o.url||o.link),by:o&&(o.by||o.name||o.player),title:o&&o.title}));
+  }else{
+    rows=text.split(/\r?\n/).map(line=>{
+      const id=idOf(line);if(!id)return null;
+      const by=line.replace(/https?:\/\/\S+|spotify:track:\S+/g,' ').replace(/\s+/g,' ').replace(/^[\s|,;:–—-]+|[\s|,;:–—-]+$/g,'');
+      return{id,by,title:''};
+    }).filter(Boolean);
+  }
+  const d=build(rows);
+  if(!d.songs.length)return{error:'I couldn’t find any songs with a name next to them.'};
+  return d;
+}
+function setData(d,persist){
+  DATA=d;byId={};d.songs.forEach(s=>byId[s.id]=s);
+  if(persist)store.set('solo.data',JSON.stringify(d.songs));
+}
+const sig=()=>DATA.songs.map(s=>s.id+':'+norm(s.by)).join();
+
+// ---- setup screens ----
+function showPaste(){
+  $('setup').hidden=false;$('game').hidden=true;$('end').hidden=true;setBg('');
+  $('paste').hidden=false;$('opts').hidden=true;
+}
+function showOpts(){
+  $('setup').hidden=false;$('game').hidden=true;$('end').hidden=true;setBg('');
+  $('paste').hidden=true;$('opts').hidden=false;
+  $('intro').textContent=plural(DATA.songs.length,'song')+' from '+plural(DATA.names.length,'player')+'.';
+  $('whonote').textContent=DATA.skipped?plural(DATA.skipped,'song')+' had no name next to them and were left out.':'';
+  $('who').replaceChildren(h('option',{value:''},'I wasn’t one of the players'),...DATA.names.map(n=>h('option',{value:norm(n)},'I’m '+n+' (skip my songs)')));
+}
+
+// ---- the game ----
+const save=()=>store.set('solo.progress',JSON.stringify(G));
+function loadProgress(){
+  try{
+    const p=JSON.parse(store.get('solo.progress')||'null');
+    if(!p||p.sig!==sig()||!Array.isArray(p.order)||!p.order.length||!p.order.every(id=>byId[id])||!(p.idx>=0&&p.idx<=p.order.length))return null;
+    p.picks=p.picks&&typeof p.picks==='object'?p.picks:{};p.shown=p.shown&&typeof p.shown==='object'?p.shown:{};
+    return p;
+  }catch{return null}
+}
+function startGame(who){
+  const pool=DATA.songs.filter(s=>!(who&&norm(s.by)===who));
+  if(!pool.length){msg('There are no songs left to guess after skipping yours.');return}
+  G={sig:sig(),who:who||'',order:shuffle(pool.map(s=>s.id)),idx:0,picks:{},shown:{}};
+  save();render();
+}
+const names=()=>DATA.names.filter(n=>norm(n)!==G.who);
+const score=()=>G.order.reduce((n,id)=>n+(G.shown[id]&&G.picks[id]===byId[id].by?1:0),0);
+const answered=()=>G.order.filter(id=>G.shown[id]).length;
+
+function render(){
+  $('setup').hidden=true;
+  const finished=G.idx>=G.order.length;
+  $('game').hidden=finished;$('end').hidden=!finished;
+  if(finished){setBg('');rEnd()}else rGame();
+}
+
+function setBg(u){
+  if(u&&!/^https:\/\/[\w.~\/-]+$/.test(u))u='';
+  if(u===bgUrl)return;
+  bgUrl=u;const b=$('bg');b.style.opacity=0;clearTimeout(bgT);
+  bgT=setTimeout(()=>{b.style.backgroundImage=u?'url("'+u+'")':'none';b.style.opacity=u?'.4':'0'},350);
+}
+// Cover art and title from Spotify's public lookup. Nice to have: the game works without it.
+async function loadMeta(id){
+  if(id in meta)return meta[id];
+  meta[id]=null;
+  try{
+    const c=new AbortController(),t=setTimeout(()=>c.abort(),6000);
+    const r=await fetch('https://open.spotify.com/oembed?url='+encodeURIComponent(trackUrl(id)),{signal:c.signal});
+    clearTimeout(t);
+    const j=await r.json();
+    meta[id]={art:/^https:\/\/[\w.~\/-]+$/.test(j.thumbnail_url||'')?j.thumbnail_url:'',title:typeof j.title==='string'?j.title.slice(0,120):''};
+  }catch{}
+  return meta[id];
+}
+function showTrack(id){
+  const box=$('player');
+  if(box.dataset.id===id)return;
+  box.dataset.id=id;
+  box.replaceChildren(
+    h('iframe',{src:'https://open.spotify.com/embed/track/'+id,allow:'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture',title:'Spotify player'}),
+    h('a',{href:trackUrl(id),target:'_blank',rel:'noopener'},'Player not loading? Open in Spotify'));
+  setBg('');
+  loadMeta(id).then(m=>{
+    if(!m||box.dataset.id!==id)return;
+    setBg(m.art);
+    const s=byId[id];
+    if(s&&m.title&&!s.title){s.title=m.title;if(G&&G.shown[id])rGame()}
+  });
+}
+
+function rGame(){
+  const total=G.order.length,s=byId[G.order[G.idx]],shown=!!G.shown[s.id],pick=G.picks[s.id]||'';
+  $('head').replaceChildren(
+    h('h2',{tabindex:'-1',id:'songhead'},'Song '+(G.idx+1)+' of '+total),
+    h('p',{class:'mute'},answered()?'Score: '+score()+' of '+answered():'Score: 0'));
+  showTrack(s.id);
+  const k=[];
+  if(!shown){
+    k.push(h('h3',{},'Who added this?'));
+    k.push(h('div',{class:'grid'},names().map(n=>h('button',{class:pick===n?'sel':'','aria-pressed':pick===n?'true':'false',onclick:()=>{G.picks[s.id]=n;save();rGame()}},n))));
+    const lock=h('button',{class:'pri',onclick:()=>{if(!G.picks[s.id])return;G.shown[s.id]=true;save();rGame();const nb=$('next');if(nb)nb.focus()}},'Lock in my guess');
+    if(!pick)lock.disabled=true;
+    k.push(lock);
+  }else{
+    const right=pick===s.by;
+    k.push(h('div',{class:'result',role:'status'},
+      h('p',{class:'big'},right?'Correct!':'Not this time.'),
+      h('p',{},'Added by ',h('strong',{},s.by),'.'+(!right&&pick?' You picked '+pick+'.':'')),
+      s.title?h('p',{class:'mute'},s.title):null));
+    k.push(h('button',{class:'pri',id:'next',onclick:()=>{G.idx++;save();render();window.scrollTo(0,0);const e=$('songhead');if(e)e.focus()}},G.idx+1>=total?'See my results':'Next song'));
+  }
+  $('vote').replaceChildren(...k);
+}
+
+function rEnd(){
+  const total=G.order.length,sc=score();
+  const by={};
+  for(const id of G.order){const s=byId[id];(by[s.by]=by[s.by]||{n:0,ok:0}).n++;if(G.picks[id]===s.by)by[s.by].ok++}
+  const missed=G.order.filter(id=>G.picks[id]!==byId[id].by);
+  $('end').replaceChildren(
+    h('h2',{tabindex:'-1',id:'endhead'},'All done'),
+    h('p',{class:'big'},sc+' of '+total+' right'),
+    h('h3',{},'By player'),
+    ...DATA.names.filter(n=>by[n]).map(n=>h('div',{class:'row'},h('span',{},n),h('strong',{},by[n].ok+' of '+by[n].n))),
+    missed.length?h('h3',{},'The ones you missed'):h('p',{class:'big'},'You got every one.'),
+    ...missed.map(id=>{const s=byId[id],p=G.picks[id];return h('div',{class:'row'},
+      h('span',{},s.title||'Track …'+id.slice(-5),h('span',{class:'mute'},' (added by '+s.by+(p?', you said '+p:'')+')')),
+      h('a',{href:trackUrl(id),target:'_blank',rel:'noopener'},'Open in Spotify'))}),
+    h('button',{class:'pri',onclick:()=>startGame(G.who)},'Play again'),
+    h('button',{class:'wide',onclick:()=>{store.del('solo.progress');showOpts()}},'Change songs or who I am'));
+  window.scrollTo(0,0);
+  const e=$('endhead');if(e)e.focus();
+}
+
+// ---- buttons ----
+$('load').onclick=()=>{
+  const d=parse($('data').value);
+  if(d.error)return msg(d.error);
+  setData(d,true);store.del('solo.progress');G=null;$('data').value='';showOpts();
+};
+$('go').onclick=()=>startGame($('who').value);
+$('other').onclick=showPaste;
+$('restart').onclick=e=>{
+  const b=e.currentTarget;
+  if(b.dataset.a){delete b.dataset.a;b.textContent='Start over';clearTimeout(rsT);store.del('solo.progress');showOpts();return}
+  b.dataset.a='1';b.textContent='Tap again to lose your progress';
+  clearTimeout(rsT);rsT=setTimeout(()=>{delete b.dataset.a;b.textContent='Start over'},4000);
+};
+
+// ---- start ----
+(function init(){
+  let rows=null;
+  try{rows=JSON.parse(store.get('solo.data')||'null')}catch{}
+  if(!Array.isArray(rows)||!rows.length)rows=Array.isArray(EMBEDDED)?EMBEDDED:(EMBEDDED&&EMBEDDED.songs)||null;
+  if(Array.isArray(rows)){
+    const d=build(rows);
+    if(d.songs.length){setData(d,false);const p=loadProgress();if(p){G=p;render()}else showOpts();return}
+  }
+  showPaste();
+})();
+})();
+</script>
+</body>
+</html>
